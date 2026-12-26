@@ -24,6 +24,7 @@ my-project/
 │   │   ├── arena.json            # config
 │   │   ├── requirements.md       # requirements doc
 │   │   ├── session.json          # IPC/session state
+│   │   ├── arena-result.json     # most recent final snapshot
 │   │   ├── comparison-report.md  # evaluation output
 │   │   ├── logs/                 # agent logs
 │   │   └── worktrees/
@@ -307,7 +308,7 @@ Encoding: newline-delimited JSON (NDJSON).
 
 ### Session file
 
-The headless launcher writes `.arena/<name>/session.json`:
+The launcher writes `.arena/<name>/session.json`:
 
 ```json
 {
@@ -318,6 +319,12 @@ The headless launcher writes `.arena/<name>/session.json`:
   "variants": ["alpha", "beta"]
 }
 ```
+
+### Saved result
+
+At shutdown, the launcher saves `.arena/<name>/arena-result.json` by atomic rename before closing IPC. The saved `ArenaSnapshot` preserves terminal output and final outcomes. Each agent has `interactive: false`, omits the live PID and includes `headCommit` when Git can resolve the worktree's HEAD.
+
+`arena status` prefers live IPC, then the saved snapshot, then pending variants from the configuration. The next launch and `arena clean` clear the result, including when cleanup retains the configuration.
 
 ### Client to server
 

@@ -91,6 +91,8 @@ Check structured status:
 arena status
 ```
 
+During a run, `arena status` shows live state. After shutdown it shows the last result, including each agent's outcome, elapsed time, exit code and worktree `headCommit` when available. The result includes terminal output. A new launch or `arena clean` (even with `--keep-config`) clears it. Configured variants with no run or saved result show as `pending`.
+
 Generate a comparison report:
 
 ```bash
@@ -146,6 +148,7 @@ my-project/
 │       ├── arena.json
 │       ├── requirements.md
 │       ├── session.json        # created during launch
+│       ├── arena-result.json   # final snapshot after shutdown
 │       ├── comparison-report.md # created by evaluate
 │       ├── logs/
 │       └── worktrees/
@@ -178,7 +181,7 @@ Requirements and instructions are placed in `.arena/` inside each worktree (not 
 | `arena list` | List all arenas and their status |
 | `arena accept <name> <variant>` | Create a clean branch from a winning variant |
 | `arena monitor [name]` | Attach the TUI to a running headless session |
-| `arena status [name]` | Print JSON state for the arena |
+| `arena status [name]` | Print live or last completed arena state as JSON |
 | `arena evaluate [name]` | Scan worktrees and write comparison report |
 | `arena clean [name] [--keep-config] [--keep-remote] [--force]` | Remove worktrees and remote branches safely |
 | `arena version` | Print the installed version |

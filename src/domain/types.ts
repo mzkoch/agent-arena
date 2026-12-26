@@ -113,6 +113,8 @@ export interface AgentSnapshot {
   branch: string;
   worktreePath: string;
   status: AgentStatus;
+  /** Worktree HEAD at shutdown, when available in a saved result. */
+  headCommit?: string | undefined;
   pid?: number | undefined;
   elapsedMs: number;
   terminal: TerminalSnapshot;

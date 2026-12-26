@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
-import { access, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { Command } from 'commander';
 import packageJson from '../package.json';
-import { findGitRoot } from './config/load';
+import { findGitRoot, resolveArenaName, resolveArenaPaths } from './config/load';
 import { evaluateWorkspaces, writeComparisonReport } from './evaluation/report';
 import { readSessionFile, writeSessionFile } from './ipc/session-file';
 import { ArenaIpcClient } from './ipc/client';
@@ -24,7 +24,8 @@ import {
   removeSessionFile,
   setupWorkspacesForLaunch
 } from './cli/runtime';
-import type { ArenaSnapshot } from './domain/types';
+import { isTerminalStatus, type ArenaSnapshot } from './domain/types';
+import { clearArenaResult, readArenaStatus, writeArenaResult } from './cli/status';
 import { GitRepositoryManager } from './git/repository';
 import { NodeCommandRunner } from './git/command-runner';
 import { planRemoteCleanup, executeRemoteCleanup, formatRemoteCleanupResult } from './git/remote-cleanup';
@@ -32,15 +33,6 @@ import { FileArenaLogger } from './logging/arena-logger';
 import type { ArenaSummary } from './logging/types';
 
 const program = new Command();
-
-const fileExists = async (filePath: string): Promise<boolean> => {
-  try {
-    await access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 const waitForCompletion = async (
   orchestrator: ArenaOrchestrator,
@@ -141,6 +133,7 @@ program
     const logger = new FileArenaLogger(context.paths.logDir, consoleLogger);
 
     await setupWorkspacesForLaunch(context);
+    await clearArenaResult(context.paths.arenaDir);
 
     const orchestrator = new ArenaOrchestrator(
       context.config,
@@ -150,11 +143,12 @@ program
       { arenaLogger: logger }
     );
 
+    let closingSnapshot: ArenaSnapshot | undefined;
     const server = new ArenaIpcServer({
       logger,
       snapshotProvider: () => ({
         type: 'snapshot',
-        snapshot: orchestrator.getSnapshot(Boolean(options.headless))
+        snapshot: closingSnapshot ?? orchestrator.getSnapshot(Boolean(options.headless))
       }),
       onMessage: async (message) => {
         switch (message.type) {
@@ -191,21 +185,32 @@ program
 
     await orchestrator.startAll();
 
-    let cleaned = false;
     const cleanup = async (summarySnapshot?: ArenaSnapshot): Promise<void> => {
-      if (cleaned) {
+      if (closingSnapshot) {
         return;
       }
-      cleaned = true;
       // Capture snapshot before close so agent states reflect true terminal outcomes
-      const snapshot = summarySnapshot ?? orchestrator.getSnapshot(Boolean(options.headless));
+      closingSnapshot = summarySnapshot ?? orchestrator.getSnapshot(Boolean(options.headless));
       try {
         await orchestrator.close();
-        await server.close();
-        await removeSessionFile(context.paths.sessionFilePath);
+        if (hasActiveAgents(closingSnapshot)) {
+          const closed = orchestrator.getSnapshot(closingSnapshot.headless);
+          closingSnapshot = {
+            ...closingSnapshot,
+            agents: closingSnapshot.agents.map((agent, i) =>
+              isTerminalStatus(agent.status) ? agent : closed.agents[i] ?? agent
+            )
+          };
+        }
+        await writeArenaResult(context.paths.arenaDir, closingSnapshot);
       } finally {
-        logger.writeSummary(buildArenaSummary(snapshot));
-        await logger.close();
+        try {
+          await server.close();
+          await removeSessionFile(context.paths.sessionFilePath);
+        } finally {
+          logger.writeSummary(buildArenaSummary(closingSnapshot));
+          await logger.close();
+        }
       }
     };
 
@@ -296,18 +301,16 @@ program
   .argument('[name]', 'Arena name')
   .description('Print JSON state for the arena')
   .action(async (name: string | undefined) => {
-    const logger = createLogger(Boolean(program.opts().verbose));
-    const context = await loadRuntimeContext(name, logger);
-
-    if (await fileExists(context.paths.sessionFilePath)) {
-      const session = await readSessionFile(context.paths.sessionFilePath);
-      const client = new ArenaIpcClient();
-      const snapshot = await client.connect(session.port, '127.0.0.1', 'controller');
-      process.stdout.write(`${JSON.stringify(snapshot.snapshot, null, 2)}\n`);
-      client.close();
+    const gitRoot = await findGitRoot();
+    const arenaName = await resolveArenaName(gitRoot, name);
+    const snapshot = await readArenaStatus(resolveArenaPaths(gitRoot, arenaName));
+    if (snapshot) {
+      process.stdout.write(`${JSON.stringify(snapshot, null, 2)}\n`);
       return;
     }
 
+    const logger = createLogger(Boolean(program.opts().verbose));
+    const context = await loadRuntimeContext(arenaName, logger);
     const offlineSnapshot = {
       gitRoot: context.paths.gitRoot,
       startedAt: new Date(0).toISOString(),
@@ -422,6 +425,7 @@ program
     // Local cleanup
     await repository.clean(context.paths.gitRoot, branches);
     await removeSessionFile(context.paths.sessionFilePath);
+    await clearArenaResult(context.paths.arenaDir);
 
     if (!options.keepConfig) {
       await rm(context.paths.arenaDir, { recursive: true, force: true });
